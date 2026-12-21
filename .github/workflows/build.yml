@@ -1,0 +1,58 @@
+name: 機械を組み立てる
+
+# 手で押したときだけ実行する（勝手に何度も組み立てない）
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: レシピを取り寄せる
+        uses: actions/checkout@v4
+
+      - name: 作業場所を空ける
+        run: |
+          df -h /
+          # この組み立てでは使わない、最初から入っている大きな道具を消す
+          sudo rm -rf /usr/local/lib/android \
+                      /usr/share/dotnet \
+                      /usr/local/.ghcup \
+                      /opt/ghc \
+                      /opt/hostedtoolcache \
+                      /usr/share/swift \
+                      /usr/local/julia* \
+                      "$HOME/.rustup" \
+                      "$HOME/.cargo" || true
+          docker image prune --all --force || true
+          df -h /
+          free_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          echo "空き容量: 約 ${free_gb}GB"
+          if [ "$free_gb" -lt 48 ]; then
+            echo "::error::空き容量が足りません（約${free_gb}GB）。置き場（リポジトリ）を公開にすると、作業場所が大きくなります。"
+            exit 1
+          fi
+
+      - name: 置き場所（GHCR）にログインする
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: 組み立てて置く
+        run: |
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/${owner}/wan-video"
+          docker buildx build \
+            --platform linux/amd64 \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            --tag "${image}:latest" \
+            --tag "${image}:${{ github.sha }}" \
+            --push \
+            .
+          echo "### できました" >> "$GITHUB_STEP_SUMMARY"
+          echo "RunPodに入れる名前: \`${image}:latest\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "作り直したとき用: \`${image}:${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          df -h /
